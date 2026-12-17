@@ -84,11 +84,12 @@ button {
 
 .cat-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  grid-template-columns: repeat(5, minmax(0, 1fr));
   gap: 14px;
 }
-@media (max-width: 420px) {
-  .cat-grid { grid-template-columns: repeat(2, 1fr); gap: 10px; }
+/* จอเล็ก (มือถือ) แถวละ 2 ปุ่ม ให้ปุ่มไม่เล็กเกินไป */
+@media (max-width: 640px) {
+  .cat-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
 }
 
 .cat-card {

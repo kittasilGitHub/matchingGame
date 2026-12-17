@@ -149,18 +149,41 @@
     win() { if (!settings.sound) return; [523, 659, 784, 1047, 1319].forEach((f, i) => tone(f, i * 0.12, 0.3, 'triangle')); },
   };
 
-  function speak(text) {
+  // เลือกเสียงภาษาไทยที่ฟังนุ่ม อบอุ่น (เสียงผู้หญิง / เสียงธรรมชาติ มาก่อน)
+  const SOFT_VOICES = ['premwadee', 'achara', 'narisa', 'kanya', 'google', 'natural', 'female', 'th-th-x'];
+  const MALE_VOICES = ['niwat', 'pattara', 'male'];
+  function voiceScore(v) {
+    const n = (v.name + ' ' + (v.voiceURI || '')).toLowerCase();
+    let s = 0;
+    SOFT_VOICES.forEach((k, i) => { if (n.includes(k)) s += 20 - i; });
+    if (MALE_VOICES.some((k) => n.includes(k) && !n.includes('female'))) s -= 50;
+    if (/natural|online|premium|enhanced/.test(n)) s += 8;
+    if (v.localService) s += 1;
+    return s;
+  }
+  function thaiVoice() {
+    const th = speechSynthesis.getVoices().filter((v) => v.lang && v.lang.toLowerCase().replace('_', '-').startsWith('th'));
+    th.sort((a, b) => voiceScore(b) - voiceScore(a));
+    return th[0] || null;
+  }
+
+  function speak(text, delay = 280) {
     if (!settings.sound || !('speechSynthesis' in window)) return;
     try {
       const voices = speechSynthesis.getVoices();
-      const th = voices.find((v) => v.lang && v.lang.toLowerCase().startsWith('th'));
-      if (voices.length && !th) return; // ไม่มีเสียงภาษาไทยในเครื่อง
+      const v = thaiVoice();
+      if (voices.length && !v) return; // ไม่มีเสียงภาษาไทยในเครื่อง
       speechSynthesis.cancel();
       const u = new SpeechSynthesisUtterance(text);
       u.lang = 'th-TH';
-      if (th) u.voice = th;
-      u.rate = 0.9;
-      speechSynthesis.speak(u);
+      if (v) u.voice = v;
+      // โทนน่ารัก อบอุ่น: เสียงสูงขึ้นเล็กน้อย พูดช้าลง นุ่มนวล
+      const male = v && voiceScore(v) < 0;
+      u.pitch = male ? 1.6 : 1.3;
+      u.rate = 0.82;
+      u.volume = 0.95;
+      // รอให้เสียงกระดิ่งจบก่อนค่อยพูด เสียงจะไม่ทับกัน
+      setTimeout(() => { if (settings.sound) speechSynthesis.speak(u); }, delay);
     } catch (e) { /* ignore */ }
   }
   if ('speechSynthesis' in window) speechSynthesis.getVoices();
@@ -429,6 +452,7 @@
       : `จับคู่${game.cat.name}ครบ ${game.items.length} คู่ (ผิด ${game.bad} ครั้ง)`;
     $('#overlay').classList.remove('hidden');
     sfx.win();
+    speak({ 3: 'เก่งที่สุดเลยจ้า', 2: 'เก่งมากเลยจ้า', 1: 'ทำได้ดีมากจ้า เก่งขึ้นอีกนิดนะ' }[stars], 900);
     confetti();
     $('#againBtn').focus({ preventScroll: true });
   }
