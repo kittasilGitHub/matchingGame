@@ -21,6 +21,7 @@
   const settings = {
     per: store.get('per', defaultPer),
     sound: store.get('sound', true),
+    music: store.get('music', true),
   };
   const best = store.get('best', {});
 
@@ -103,21 +104,25 @@
   }
 
   // คืนค่ารายการที่ใช้งานได้จริงบนเครื่องนี้ (สลับเป็นภาพสำรองเมื่อไม่รองรับ)
-  function resolveItem(item, idx) {
+  // audio = ชื่อไฟล์เสียงพูดใน audio/ (เช่น fruits-0, fruits-7-alt)
+  function resolveItem(item, idx, catId) {
+    const audio = `${catId}-${idx}`;
     if (item.svg) {
-      return { id: idx, name: item.n, color: dinoSVG(item.svg, false), shadow: dinoSVG(item.svg, true) };
+      return { id: idx, name: item.n, audio, color: dinoSVG(item.svg, false), shadow: dinoSVG(item.svg, true) };
     }
     let imgs = emojiImages(item.e);
     let name = item.n;
+    let clip = audio;
     if (!imgs && item.alt) {
       imgs = emojiImages(item.alt.e);
       name = item.alt.n;
+      clip = audio + '-alt';
     }
     if (!imgs) {
       // สำรองสุดท้าย: ใช้ข้อความแทน
-      return { id: idx, name, color: null, shadow: null, text: item.e };
+      return { id: idx, name: item.n, audio, color: null, shadow: null, text: item.e };
     }
-    return { id: idx, name, color: imgs.color, shadow: imgs.shadow };
+    return { id: idx, name, audio: clip, color: imgs.color, shadow: imgs.shadow };
   }
 
   // ---------- เสียง ----------
@@ -149,8 +154,139 @@
     win() { if (!settings.sound) return; [523, 659, 784, 1047, 1319].forEach((f, i) => tone(f, i * 0.12, 0.3, 'triangle')); },
   };
 
+  // ---------- เพลงประกอบ (แต่งเอง เล่นด้วย Web Audio แบบกล่องดนตรี) ----------
+  const music = (() => {
+    const BPM = 100;
+    const BEAT = 60 / BPM;
+    const midi = (m) => 440 * Math.pow(2, (m - 69) / 12);
+    // ทำนอง [โน้ต MIDI, จังหวะ] — คอร์ด C | Am | F | G วนสองรอบ
+    const MELODY = [
+      [76, .5], [79, .5], [81, .5], [79, .5], [76, 1], [72, 1],
+      [74, .5], [76, .5], [79, .5], [76, .5], [69, 2],
+      [72, .5], [74, .5], [76, .5], [79, .5], [81, 1], [79, 1],
+      [76, .5], [74, .5], [72, .5], [74, .5], [67, 2],
+      [79, .5], [81, .5], [84, 1], [81, .5], [79, .5], [76, 1],
+      [81, .5], [79, .5], [76, .5], [74, .5], [72, 1], [69, 1],
+      [72, .5], [76, .5], [79, 1], [81, .5], [79, .5], [76, 1],
+      [74, 1], [76, .5], [74, .5], [72, 2],
+    ];
+    // เบส: รากคอร์ดของแต่ละห้อง (4 จังหวะ)
+    const BASS = [48, 45, 41, 43, 48, 45, 41, 43];
+    const LOOP = BASS.length * 4;
+
+    // รวมเป็นรายการโน้ตตามจังหวะ
+    const events = [];
+    let t = 0;
+    MELODY.forEach(([n, d]) => { events.push({ at: t, n, d, kind: 'mel' }); t += d; });
+    BASS.forEach((root, bar) => {
+      events.push({ at: bar * 4, n: root, d: 1.6, kind: 'bass' });
+      events.push({ at: bar * 4 + 2, n: root + 7, d: 1.6, kind: 'bass' });
+      [1, 3].forEach((b) => events.push({ at: bar * 4 + b, n: root + 24, d: .5, kind: 'tick' }));
+    });
+    events.sort((a, b) => a.at - b.at);
+
+    let gain = null, timer = 0, startAt = 0, idx = 0, loopNo = 0, playing = false;
+    const VOL = 0.11;
+
+    function note(ctx, ev, when) {
+      const f = midi(ev.n);
+      const g = ctx.createGain();
+      g.connect(gain);
+      const mk = (freq, type, vol, dur) => {
+        const o = ctx.createOscillator();
+        const og = ctx.createGain();
+        o.type = type; o.frequency.value = freq;
+        og.gain.setValueAtTime(0.0001, when);
+        og.gain.exponentialRampToValueAtTime(vol, when + 0.008);
+        og.gain.exponentialRampToValueAtTime(0.0001, when + dur);
+        o.connect(og).connect(g);
+        o.start(when); o.stop(when + dur + 0.05);
+      };
+      if (ev.kind === 'mel') {
+        // เสียงกล่องดนตรี: เสียงหลัก + ฮาร์มอนิกใส ๆ
+        const dur = Math.max(0.5, ev.d * BEAT * 1.6);
+        mk(f, 'sine', 0.55, dur);
+        mk(f * 2, 'sine', 0.12, dur * 0.5);
+        mk(f * 3, 'sine', 0.05, dur * 0.3);
+      } else if (ev.kind === 'bass') {
+        mk(f, 'triangle', 0.35, ev.d * BEAT);
+      } else {
+        mk(f, 'sine', 0.12, 0.18);
+      }
+    }
+
+    function tick() {
+      const ctx = audioCtx;
+      if (!ctx || !playing) return;
+      const ahead = ctx.currentTime + 0.25;
+      for (;;) {
+        const ev = events[idx];
+        const when = startAt + (loopNo * LOOP + ev.at) * BEAT;
+        if (when > ahead) break;
+        if (when >= ctx.currentTime - 0.05) note(ctx, ev, when);
+        idx++;
+        if (idx >= events.length) { idx = 0; loopNo++; }
+      }
+    }
+
+    function start() {
+      if (playing || !settings.music || document.hidden) return;
+      const ctx = ac();
+      if (!ctx) return;
+      if (!gain) { gain = ctx.createGain(); gain.connect(ctx.destination); }
+      gain.gain.cancelScheduledValues(ctx.currentTime);
+      gain.gain.setValueAtTime(0.0001, ctx.currentTime);
+      gain.gain.exponentialRampToValueAtTime(VOL, ctx.currentTime + 1.2);
+      startAt = ctx.currentTime + 0.1; idx = 0; loopNo = 0;
+      playing = true;
+      timer = setInterval(tick, 60);
+      tick();
+      updateMusicBtns();
+    }
+    function stop() {
+      if (!playing) return;
+      playing = false;
+      clearInterval(timer);
+      if (gain && audioCtx) {
+        const now = audioCtx.currentTime;
+        gain.gain.cancelScheduledValues(now);
+        gain.gain.setValueAtTime(gain.gain.value, now);
+        gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.3);
+      }
+      updateMusicBtns();
+    }
+    // ลดเสียงเพลงลงชั่วคราว (ตอนพูดชื่อ / เสียงฉลอง)
+    function duck(sec) {
+      if (!gain || !audioCtx || !playing) return;
+      const now = audioCtx.currentTime;
+      gain.gain.cancelScheduledValues(now);
+      gain.gain.setValueAtTime(Math.max(gain.gain.value, 0.0001), now);
+      gain.gain.exponentialRampToValueAtTime(VOL * 0.3, now + 0.15);
+      gain.gain.setValueAtTime(VOL * 0.3, now + sec);
+      gain.gain.exponentialRampToValueAtTime(VOL, now + sec + 0.8);
+    }
+    return { start, stop, duck, get playing() { return playing; } };
+  })();
+
+  function updateMusicBtns() {
+    ['#musicBtn', '#musicBtn2'].forEach((s) => {
+      const b = $(s);
+      b.classList.toggle('off', !settings.music);
+      b.classList.toggle('playing', music.playing);
+      b.setAttribute('aria-pressed', String(settings.music));
+    });
+  }
+
+  // เบราว์เซอร์อนุญาตให้เล่นเสียงหลังผู้ใช้แตะ/คลิกครั้งแรกเท่านั้น
+  const kick = () => { if (settings.music) music.start(); };
+  document.addEventListener('pointerdown', kick, true);
+  document.addEventListener('keydown', kick, true);
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) music.stop(); else if (settings.music && audioCtx) music.start();
+  });
+
   // เลือกเสียงภาษาไทยที่ฟังนุ่ม อบอุ่น (เสียงผู้หญิง / เสียงธรรมชาติ มาก่อน)
-  const SOFT_VOICES = ['premwadee', 'achara', 'narisa', 'kanya', 'google', 'natural', 'female', 'th-th-x'];
+  const SOFT_VOICES = ['premwadee', 'achara', 'narisa', 'kanya', 'google', 'female', 'natural', 'th-th-x'];
   const MALE_VOICES = ['niwat', 'pattara', 'male'];
   function voiceScore(v) {
     const n = (v.name + ' ' + (v.voiceURI || '')).toLowerCase();
@@ -177,16 +313,71 @@
       const u = new SpeechSynthesisUtterance(text);
       u.lang = 'th-TH';
       if (v) u.voice = v;
-      // โทนน่ารัก อบอุ่น: เสียงสูงขึ้นเล็กน้อย พูดช้าลง นุ่มนวล
+      // โทนน่ารัก อบอุ่น เสียงผู้หญิง พูดช้า ๆ ชัด ๆ
+      // ถ้าเครื่องมีแต่เสียงผู้ชาย (เช่น Windows มีแค่ Pattara) จะดันเสียงให้สูงขึ้นมากให้ใกล้เสียงผู้หญิง
       const male = v && voiceScore(v) < 0;
-      u.pitch = male ? 1.6 : 1.3;
-      u.rate = 0.82;
+      u.pitch = male ? 1.85 : 1.2;
+      u.rate = male ? 0.72 : 0.7;
       u.volume = 0.95;
       // รอให้เสียงกระดิ่งจบก่อนค่อยพูด เสียงจะไม่ทับกัน
+      music.duck(delay / 1000 + 0.6 + text.length * 0.16);
       setTimeout(() => { if (settings.sound) speechSynthesis.speak(u); }, delay);
     } catch (e) { /* ignore */ }
   }
   if ('speechSynthesis' in window) speechSynthesis.getVoices();
+
+  // ---------- เสียงพูดที่อัดไว้ (เสียงผู้หญิง เหมือนกันทุกเครื่อง) ----------
+  // ไฟล์อยู่ใน audio/<key>.mp3 ถ้าโหลดไม่ได้จะใช้เสียงพูดของเครื่องแทน
+  const voice = (() => {
+    const cache = new Map(); // key -> Promise<AudioBuffer|null>
+    let current = null;
+
+    function decode(ctx, data) {
+      return new Promise((res, rej) => {
+        const p = ctx.decodeAudioData(data, res, rej);
+        if (p && p.then) p.then(res, rej);
+      });
+    }
+    function load(key) {
+      if (cache.has(key)) return cache.get(key);
+      const ctx = ac();
+      const p = !ctx ? Promise.resolve(null) : fetch(`audio/${key}.mp3`)
+        .then((r) => (r.ok ? r.arrayBuffer() : Promise.reject(new Error(r.status))))
+        .then((buf) => decode(ctx, buf))
+        .catch(() => null);
+      cache.set(key, p);
+      return p;
+    }
+    function preload(keys) { keys.forEach(load); }
+
+    function play(buffer, delay) {
+      const ctx = ac();
+      if (!ctx || !buffer) return false;
+      if (current) { try { current.stop(); } catch (e) { /* ignore */ } }
+      const src = ctx.createBufferSource();
+      const g = ctx.createGain();
+      g.gain.value = 1;
+      src.buffer = buffer;
+      src.connect(g).connect(ctx.destination);
+      src.start(ctx.currentTime + delay / 1000);
+      current = src;
+      music.duck(delay / 1000 + buffer.duration + 0.2);
+      return true;
+    }
+    return { load, preload, play };
+  })();
+
+  function say(key, text, delay = 280) {
+    if (!settings.sound) return;
+    if ('speechSynthesis' in window) speechSynthesis.cancel();
+    const started = performance.now();
+    const timeout = new Promise((res) => setTimeout(() => res(null), 1200));
+    Promise.race([voice.load(key), timeout]).then((buf) => {
+      if (!settings.sound) return;
+      const left = Math.max(0, delay - (performance.now() - started));
+      if (!voice.play(buf, left)) speak(text, left);
+    });
+  }
 
   // ---------- หน้าแรก ----------
   function renderHome() {
@@ -234,6 +425,13 @@
     else if ('speechSynthesis' in window) speechSynthesis.cancel();
   }));
 
+  ['#musicBtn', '#musicBtn2'].forEach((s) => $(s).addEventListener('click', () => {
+    settings.music = !settings.music;
+    store.set('music', settings.music);
+    if (settings.music) music.start(); else music.stop();
+    updateMusicBtns();
+  }));
+
   // ---------- เกม ----------
   const game = {
     cat: null, items: [], pages: [], page: 0,
@@ -263,7 +461,8 @@
   function startGame(catId) {
     const cat = CATEGORIES.find((c) => c.id === catId);
     game.cat = cat;
-    game.items = cat.items.map(resolveItem);
+    game.items = cat.items.map((it, i) => resolveItem(it, i, cat.id));
+    voice.preload(game.items.map((it) => it.audio).concat(['praise-1', 'praise-2', 'praise-3']));
     const order = shuffle(game.items.map((it) => it.id));
     game.pages = [];
     for (let i = 0; i < order.length; i += settings.per) game.pages.push(order.slice(i, i + settings.per));
@@ -397,7 +596,7 @@
       game.lines.push({ id, color });
       svgLine(dotPoint(left), dotPoint(right), 'good', color);
       sfx.good();
-      speak(game.items[id].name);
+      say(game.items[id].audio, game.items[id].name);
       updateStats();
       if (game.matched.size === game.pages[game.page].length) pageDone();
     } else {
@@ -452,7 +651,7 @@
       : `จับคู่${game.cat.name}ครบ ${game.items.length} คู่ (ผิด ${game.bad} ครั้ง)`;
     $('#overlay').classList.remove('hidden');
     sfx.win();
-    speak({ 3: 'เก่งที่สุดเลยจ้า', 2: 'เก่งมากเลยจ้า', 1: 'ทำได้ดีมากจ้า เก่งขึ้นอีกนิดนะ' }[stars], 900);
+    say(`praise-${stars}`, { 3: 'เก่งที่สุดเลยจ้า', 2: 'เก่งมากเลยจ้า', 1: 'ทำได้ดีมากจ้า เก่งขึ้นอีกนิดนะ' }[stars], 900);
     confetti();
     $('#againBtn').focus({ preventScroll: true });
   }
@@ -585,5 +784,6 @@
   });
 
   updateSoundBtns();
+  updateMusicBtns();
   renderHome();
 })();
