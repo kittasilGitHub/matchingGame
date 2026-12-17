@@ -79,18 +79,6 @@ button {
 .home-head .t2 { color: #2d3436; margin-left: .25em; text-shadow: 3px 3px 0 rgba(0,0,0,.12); }
 .subtitle { margin: 6px 0 0; color: var(--muted); font-size: clamp(14px, 2.4vw, 18px); }
 
-.options {
-  display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
-  margin-bottom: 16px;
-}
-.opt-label { font-size: 15px; color: var(--muted); }
-.seg { display: inline-flex; background: #fff; border-radius: 999px; padding: 4px; box-shadow: var(--shadow); }
-.seg button {
-  border: none; background: transparent; padding: 8px 16px; border-radius: 999px;
-  font-size: 15px; min-height: 36px;
-}
-.seg button[aria-checked="true"] { background: var(--accent); color: #fff; font-weight: 600; }
-
 .cat-grid {
   display: grid;
   grid-template-columns: repeat(5, minmax(0, 1fr));

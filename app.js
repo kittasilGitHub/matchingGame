@@ -17,9 +17,8 @@
     };
   })();
 
-  const defaultPer = (Math.min(window.innerWidth, window.innerHeight) < 600) ? 5 : 10;
   const settings = {
-    per: store.get('per', defaultPer),
+    per: 5, // every category: 5 pairs per page
     sound: store.get('sound', true),
     music: store.get('music', true),
   };
@@ -398,21 +397,8 @@
       b.addEventListener('click', () => { ac(); startGame(cat.id); });
       grid.appendChild(b);
     });
-    updateSeg();
   }
 
-  function updateSeg() {
-    document.querySelectorAll('.seg button').forEach((btn) => {
-      btn.setAttribute('aria-checked', String(Number(btn.dataset.per) === settings.per));
-    });
-  }
-  document.querySelectorAll('.seg button').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      settings.per = Number(btn.dataset.per);
-      store.set('per', settings.per);
-      updateSeg();
-    });
-  });
 
   function updateSoundBtns() {
     ['#soundBtn', '#soundBtn2'].forEach((s) => { $(s).textContent = settings.sound ? '🔊' : '🔇'; });
